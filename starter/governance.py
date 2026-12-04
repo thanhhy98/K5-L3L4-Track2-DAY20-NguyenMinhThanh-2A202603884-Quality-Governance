@@ -21,7 +21,22 @@ def detect_pii(value: str | None) -> PiiType | None:
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch7 s67–s82 và s97.
     """
-    raise NotImplementedError("TODO CP5: detect_pii")
+    if not isinstance(value, str):
+        return None
+
+    value = value.strip()
+    if re.fullmatch(_EMAIL, value):
+        return "EMAIL"
+
+    phone = r"(?:0|\+84)[ .-]?[35789](?:[ .-]?\d){8}"
+    if re.fullmatch(phone, value):
+        return "PHONE"
+
+    national_id = re.fullmatch(r"(\d{3})\d{9}", value)
+    if national_id and national_id.group(1) in PROVINCE_CODES:
+        return "NATIONAL_ID"
+
+    return None
 
 
 def find_pii_spans(text: str) -> list[PiiSpan]:
@@ -32,7 +47,18 @@ def find_pii_spans(text: str) -> list[PiiSpan]:
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch7 s67–s82 và s97.
     """
-    raise NotImplementedError("TODO CP5: find_pii_spans")
+    province_codes = "|".join(sorted(PROVINCE_CODES))
+    pattern = re.compile(
+        rf"(?<![\w.@])(?P<EMAIL>{_EMAIL})(?![\w@-])"
+        rf"|(?<![\w.+-])(?P<PHONE>(?:0|\+84)[ .-]?[35789](?:[ .-]?\d){{8}})"
+        rf"(?![\w])(?!(?:[ .-]\d))"
+        rf"|(?<![\w.-])(?P<NATIONAL_ID>(?:{province_codes})\d{{9}})"
+        rf"(?![\w])(?!(?:[ .-]\d))"
+    )
+    return [
+        PiiSpan(match.start(), match.end(), match.lastgroup)
+        for match in pattern.finditer(text)
+    ]
 
 
 def classify_columns(samples: dict[str, list[str | None]],
@@ -45,7 +71,20 @@ def classify_columns(samples: dict[str, list[str | None]],
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch7 s67–s82 và s97.
     """
-    raise NotImplementedError("TODO CP5: classify_columns")
+    if not 0 <= threshold <= 1:
+        raise ValueError("threshold must be between 0 and 1")
+
+    labels: dict[str, Classification] = {}
+    for column, values in samples.items():
+        usable = [value for value in values if isinstance(value, str) and value.strip()]
+        if not usable:
+            labels[column] = "restricted"
+            continue
+        identified = sum(detect_pii(value) is not None for value in usable)
+        labels[column] = (
+            "restricted" if identified / len(usable) >= threshold else "internal"
+        )
+    return labels
 
 
 def decide(principal: Principal | None, request: AccessRequest) -> Decision:
@@ -56,7 +95,17 @@ def decide(principal: Principal | None, request: AccessRequest) -> Decision:
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch7 s67–s82 và s97.
     """
-    raise NotImplementedError("TODO CP5: decide")
+    if principal is None or principal.principal_id != request.principal_id:
+        return Decision(False, "UNKNOWN_PRINCIPAL")
+    if principal.role != "agent":
+        return Decision(False, "ROLE_DENIED")
+    if request.action != "read":
+        return Decision(False, "ACTION_DENIED")
+    if request.resource != "orders_agent":
+        return Decision(False, "RESOURCE_DENIED")
+    if not principal.region or request.region != principal.region:
+        return Decision(False, "REGION_DENIED")
+    return Decision(True, "ALLOW_REGION", principal.region)
 
 
 def read_orders(con: GatewayConnection, decision: Decision) -> list[dict]:
@@ -69,4 +118,9 @@ def read_orders(con: GatewayConnection, decision: Decision) -> list[dict]:
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch7 s67–s82 và s97.
     """
-    raise NotImplementedError("TODO CP5: read_orders")
+    if not decision.allow or not decision.region:
+        return []
+
+    cursor = con.execute(_QUERY, [decision.region])
+    columns = [item[0] for item in cursor.description]
+    return [dict(zip(columns, row)) for row in cursor.fetchall()]
